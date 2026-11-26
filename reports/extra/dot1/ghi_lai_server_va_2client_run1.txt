@@ -1,0 +1,9 @@
+Output ghi lại từ lần chạy đợt 1 ngày 2026-11-26. Latency phía server được tính từ log agent
+và không được lưu thành JSON; lượt 2 client đầu tiên bị lượt sau ghi đè.
+
+round 1 c=50: CLIENT rps=103.93 p50=197.4 p95=252.7 | SERVER p50=187.4 p95=216.9
+round 1 c=100: CLIENT rps=53.48 p50=367.9 p95=3548.1 | SERVER p50=196.6 p95=234.7
+round 2 c=50: CLIENT rps=126.73 p50=199.4 p95=249.7 | SERVER p50=189.8 p95=215.5
+round 2 c=100: CLIENT rps=62.26 p50=571.1 p95=3846.0 | SERVER p50=198.0 p95=233.2
+round 1 client a rps 142.76 p50 193.0 p95 257.4
+round 1 client b rps 142.54 p50 194.1 p95 257.2

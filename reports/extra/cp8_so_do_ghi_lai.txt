@@ -1,0 +1,43 @@
+Số đo Part 7 Bước 2, ngày 2026-11-26 (giờ GMT+7).
+Đây là output ghi lại từ lệnh truy vấn lúc đang chạy. Stack đã dọn bằng `down -v`,
+nên không truy vấn lại được từ Prometheus.
+
+== Prometheus 17:59:49 (30 user, cấu hình mặc định, 2 agent)
+req/s              19.0727
+error rate         0.0095
+avg s              0.2275
+p50 s              0.1764
+p95 s              0.2935
+p99 s              1.7983
+req/s by instance  172.19.0.7:8000=9.5455  172.19.0.8:8000=9.5273
+tokens/s by type   input=1379.2  output=731.0
+cost USD/h         0.9521
+
+== Alerts 18:08:13 (trước thí nghiệm)
+LLMCostBurnRateHigh firing, activeAt 2026-11-26T11:02:07Z, value 2.3
+
+== Thí nghiệm A + B: MOCK_ERROR_RATE=0.2, MOCK_SLOW_RATE=0.3
+change applied at 18:08:29
+containers recreated after 9s
+  +   34s  AgentHighLatencyP95    pending  value=1.634  (18:09:03)
+  +   39s  AgentHighErrorRate     pending  value=0.063  (18:09:08)
+  +   99s  AgentHighErrorRate     firing   value=0.187  (18:10:08)
+  +  154s  AgentHighLatencyP95    firing   value=1.898  (18:11:03)
+
+== Prometheus 18:11:09 (đang lỗi)
+req/s              15.4182
+error rate         0.2146
+avg s              0.5856
+p50 s              0.1983
+p95 s              1.8976
+p99 s              1.9795
+
+== Scale benchmark (lượt hợp lệ, --no-deps), đo ở giây 100 của mỗi lượt
+agent=1 start 18:20:43, 1 container
+  req/s by instance 172.19.0.3:8000=57.473
+  LLM p95 s 0.198, in-flight 14
+  docker stats: agent-1 cpu=39.62%
+agent=3 start 18:23:27, 3 container
+  req/s by instance .8=20.4  .3=20.255  .9=20.655
+  LLM p95 s 0.197, in-flight 14
+  docker stats: agent-1 cpu=19.43%  agent-2 cpu=18.85%  agent-3 cpu=19.82%

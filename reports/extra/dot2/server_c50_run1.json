@@ -1,0 +1,6 @@
+{
+  "source": "agent log http_request.ms",
+  "requests_200": 296,
+  "p50_ms": 193.2,
+  "p95_ms": 226.3
+}

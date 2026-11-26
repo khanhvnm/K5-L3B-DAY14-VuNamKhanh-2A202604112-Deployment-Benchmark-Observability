@@ -1,7 +1,7 @@
 {
   "target": "http://localhost:8002",
   "agent_version": "v2",
-  "dataset": "/mnt/c/sources/vin-ai/main-labs/K5-L3B-DAY14-VuNamKhanh-2A202604112-Deployment-Benchmark-Observability/06-lab-complete/benchmark-observability/develop/eval/golden_dataset.jsonl",
+  "dataset": "eval/golden_dataset.jsonl",
   "total": 23,
   "passed": 21,
   "accuracy": 0.913,

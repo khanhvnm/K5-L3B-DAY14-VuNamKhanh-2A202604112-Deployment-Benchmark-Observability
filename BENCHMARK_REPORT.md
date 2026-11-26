@@ -35,17 +35,20 @@
 
 - Từ 1 lên 10, RPS tăng 9,3 lần (gần tuyến tính) và p95 gần như không đổi, vì agent async và phần lớn thời gian là chờ LLM.
 - Từ 10 lên 50, concurrency gấp 5 nhưng RPS chỉ gấp 2,8. Với 300 request, mỗi mức chạy rất ngắn nên vài request chậm khoảng 1,7 giây kéo dài tổng thời gian.
-- Ở 100, RPS **giảm** còn 48,63. Tôi đo lại để tìm nguyên nhân (các lần đo phụ này không lưu vào `reports/`):
+- Ở 100, RPS **giảm** còn 48,63 và p95 lên 3,9 giây. Tôi đo phụ hai đợt để tìm nguyên nhân (file trong [`reports/extra/`](reports/extra/), mỗi loại 2 lần):
 
-| Phép đo phụ (2 lần mỗi loại) | RPS | p95 client (ms) | p95 server (ms) |
-|---|---|---|---|
-| 1 client, c=50 | 103.9 / 126.7 | 252.7 / 249.7 | 216.9 / 215.5 |
-| 1 client, c=100 | 53.5 / 62.3 | 3548.1 / 3846.0 | 234.7 / 233.2 |
-| 2 client, mỗi client c=50 (600 request) | mỗi client 142–161 | 257–261 | không đo |
+| Đợt | Phép đo phụ | RPS | p95 client (ms) | p95 server (ms) |
+|---|---|---|---|---|
+| 1 | 1 client, c=50 | 103.9 / 126.7 | 252.7 / 249.7 | 216.9 / 215.5 |
+| 1 | 1 client, c=100 | 53.5 / 62.3 | 3548.1 / 3846.0 | 234.7 / 233.2 |
+| 1 | 2 client × c=50 (600 request) | mỗi client 142.5–161.1 | 257.0–260.7 | không đo |
+| 2 | 1 client, c=50 | 55.5 / 66.5 | 2260.6 / 1743.1 | 226.3 / 1665.7 |
+| 2 | 1 client, c=100 | 49.7 / 45.6 | 5372.0 / 5073.9 | 258.5 / 263.1 |
+| 2 | 2 client × c=50 (600 request) | mỗi client 66.8–102.4 | 1645.5–2528.4 | không đo |
 
-Ở c=100, thời gian xử lý trong agent (log `http_request`) vẫn p95 khoảng 235 ms. Cùng 100 kết nối nhưng chia cho 2 tiến trình tạo tải thì p95 về khoảng 260 ms. Vậy nút thắt ở c=100 là **`load_test.py` chạy một tiến trình**, không phải agent. Bài học: phải kiểm tra công cụ tạo tải trước khi kết luận về hệ thống.
-
-p95 ở c=50 trong file nộp là 550 ms (FAIL), hai lần đo lại chỉ khoảng 250 ms. Với 300 request, p95 nằm sát ranh giới của nhóm request chậm nên dao động mạnh giữa các lần chạy.
+- **Điều lặp lại được:** ở c=100, cả 4 lần đo, thời gian xử lý trong agent (log `http_request`) có p95 233–263 ms trong khi client thấy 3,5–5,4 giây. Phần lớn thời gian chờ nằm ngoài đoạn agent đo được. Lưu ý log chỉ tính từ lúc request vào middleware, không tính thời gian xếp hàng trước đó.
+- **Điều không lặp lại được:** đợt 1 gợi ý nút thắt là `load_test.py` chạy một tiến trình (chia 2 client thì p95 về khoảng 260 ms). Đợt 2 không tái hiện: c=50 cũng chậm và chia 2 client không cải thiện. Vì vậy tôi **chưa xác định được nguyên nhân**. Đợt 2 chạy khi laptop dùng pin (power plan Balanced); tôi không ghi trạng thái nguồn của đợt 1.
+- p95 ở c=50 là 550 ms trong file nộp, 250 ms ở đợt 1 và 1,7–2,3 giây ở đợt 2. Với 300 request trên một laptop, kết quả ở concurrency cao dao động quá lớn để kết luận từ một lần chạy.
 
 ### 2.2 Tail latency
 
@@ -87,6 +90,8 @@ Chỉ sửa `utils/mock_llm.py` của bản develop, không sửa `golden_datase
 ---
 
 ## 4. Observability stack (production)
+
+Số đo từ Prometheus và `docker stats` ở mục 4 và 5 được ghi lại trong [`reports/extra/cp8_so_do_ghi_lai.txt`](reports/extra/cp8_so_do_ghi_lai.txt).
 
 Stack chạy bằng `docker compose -p k5-day14-observability up -d --build`, 2 agent (mỗi agent giới hạn 0.5 CPU, 256 MB), Locust headless 30 user làm tải nền.
 
@@ -169,7 +174,7 @@ Dòng `/ask` trong `benchmark-results/scale_1_stats.csv` và `scale_3_stats.csv`
 
 | Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
 |---|---|---|---|---|---|
-| 1 | 55.58 | 220 | 1200 | 1700 | 58 / 6620 (0.88%) |
+| 1 | 55.58 | 220 | 1200 | 1800 | 58 / 6620 (0.88%) |
 | 3 | 59.08 | 200 | 290 | 1700 | 90 / 7039 (1.28%) |
 
 Lệnh Locust phải thêm `--no-deps`:
@@ -186,7 +191,7 @@ Không có `--no-deps`, `compose run` khởi động lại các service phụ th
 
 - Với 1 instance, một lần đo `docker stats` cho agent dùng 39,6% CPU trong khi giới hạn là 0,5 CPU (50%), tức gần chạm trần, nên request phải xếp hàng. Với 3 instance mỗi cái chỉ khoảng 19%.
 - LLM p95 giống nhau ở cả hai (khoảng 198 ms), nên phần cải thiện đến từ phía agent, không phải LLM.
-- p99 giữ nguyên 1700 ms: đó là tail latency do LLM (mock thêm 1,5 giây cho khoảng 3% request), thêm instance không giải quyết được.
+- p99 gần như không đổi (1800 → 1700 ms): đó là tail latency do LLM (mock thêm 1,5 giây cho khoảng 3% request), thêm instance không giải quyết được.
 - RPS chỉ tăng nhẹ (55,6 → 59,1) vì Locust mô phỏng 100 user có thời gian nghỉ 0,5–2 giây, tải đầu vào gần như cố định.
 - Tỉ lệ lỗi quanh 1% ở cả hai là do `MOCK_ERROR_RATE=0.01`.
 
@@ -196,7 +201,7 @@ Không có `--no-deps`, `compose run` khởi động lại các service phụ th
 
 - 3 điều học được về benchmark & observability:
   1. Phải đọc percentile: avg và p50 có thể đẹp trong khi p95/p99 xấu (thí nghiệm A+B: p50 176 → 198 ms, p95 294 → 1898 ms).
-  2. Phải kiểm tra chính công cụ đo: ở c=100, `load_test.py` báo p95 3,9 giây trong khi server chỉ khoảng 235 ms; lệnh scale thiếu `--no-deps` âm thầm đo sai số instance.
+  2. Phải kiểm tra chính phép đo: ở c=100 client thấy p95 vài giây trong khi agent xử lý khoảng 250 ms; kết quả ở concurrency cao không lặp lại được giữa hai đợt; lệnh scale thiếu `--no-deps` âm thầm đo sai số instance.
   3. Metrics cho biết có vấn đề, trace cho biết ở bước nào, log cho biết lỗi gì; `trace_id` nối ba thứ lại. Lỗi chất lượng thì cả ba không tự phát hiện, cần eval.
 - Nếu đưa agent này lên production thật, tôi sẽ thêm:
   - Metric và alert ở tầng Nginx (5xx, 504, latency) hoặc synthetic check từ bên ngoài, vì lỗi ở load balancer không hiện trong metric của agent.

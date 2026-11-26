@@ -1,7 +1,5 @@
 # Mission Answers — Day 14
 
-> Mục nào có `<!-- TODO -->` là phần bạn phải tự chạy lệnh và dán output thật vào. Không bịa số đo (xem RULES.md).
-
 ---
 
 ## Part 1 — Localhost vs Production
@@ -754,5 +752,6 @@ Mỗi lần dùng AI cho code Part 6 hoặc câu trả lời, ghi: hỏi gì, nh
 | 4 | Chạy và hoàn thiện Part 5 (Claude Code) | AI chạy các bài 5.1–5.5 trên máy tôi (kèm thử dừng instance, tắt Redis, lưu state trong RAM) và viết câu trả lời | Tôi tự chạy lại stack 3 instance với `test_stateless.py` (3 instance, 10 message) và bài SIGTERM (200, exit code 0) |
 | 5 | Làm Part 6 (Claude Code) | AI viết code trong `06-lab-complete/` (app, Dockerfile, compose, file deploy), chạy script chấm trong WSL2 (PASS 12/12) và test thêm xử lý lỗi qua `docker compose` | Tôi tự chạy script chấm (PASS 12/12) và gọi agent qua `docker compose`: `/ready` 200, `/ask` không key 401, có key 200 |
 | 6 | Deploy Railway và viết Part 3 (Claude Code) | AI hướng dẫn lệnh Railway, chỉ ra lỗi build nhầm thư mục, viết `DEPLOYMENT.md` và mục Part 3 | Tôi tự đăng nhập, tạo service, đặt biến, deploy và chạy 4 lệnh tự kiểm: 200, 200, 401, 200 |
-| 7 | Hoàn thiện CP7 (Claude Code) | AI thêm metric, chạy load test và eval trong WSL, bổ sung `KNOWLEDGE_BASE`, viết `BENCHMARK_REPORT.md` mục 1–3 và job CI | Tôi yêu cầu đối chiếu lại RULES mục "Không được sửa": script chấm và `golden_dataset.jsonl` không đổi, chỉ thêm vào `KNOWLEDGE_BASE` |
-| 8 | Thực hiện CP8 (Claude Code) | AI bật stack, sửa Dockerfile của agent observability, tạo tải, tạo lỗi cho alert firing, chạy benchmark scale và viết mục 4–6 của `BENCHMARK_REPORT.md` | Tôi tự chụp 4 ảnh Grafana, Jaeger (2 trace) và Prometheus Alerts theo hướng dẫn |
+| 7 | Hoàn thiện CP7 (Claude Code) | AI thêm metric, chạy load test và eval trong WSL, bổ sung `KNOWLEDGE_BASE`, viết `BENCHMARK_REPORT.md` mục 1–3 và job CI | Tôi yêu cầu đối chiếu lại RULES mục "Không được sửa": script chấm và `golden_dataset.jsonl` không đổi, chỉ thêm vào `KNOWLEDGE_BASE`. Tôi cũng tự chạy lại phần đo của CP7, kết quả giống bản AI chạy |
+| 8 | Thực hiện CP8 (Claude Code) | AI bật stack, sửa Dockerfile của agent observability, tạo tải, tạo lỗi cho alert firing, chạy benchmark scale và viết mục 4–6 của `BENCHMARK_REPORT.md` | Tôi tự chụp 4 ảnh Grafana, Jaeger (2 trace) và Prometheus Alerts theo hướng dẫn. Tôi cũng tự chạy lại phần đo của CP8, kết quả giống bản AI chạy |
+| 9 | Rà soát theo RULES, SUBMISSION, RUBRIC (Claude Code) | AI phát hiện và sửa p99 sai ở bảng scale, đo phụ đợt 2, sửa lại kết luận mục 2.1, lưu file bằng chứng vào `reports/extra/`, đổi trường `dataset` trong `eval_*.json` sang đường dẫn tương đối (không đổi số đo) | Tôi yêu cầu rà soát và duyệt đề xuất cập nhật |
