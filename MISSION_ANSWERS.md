@@ -677,8 +677,40 @@ Quan sát thêm về Nginx: khi Redis tắt **trong lúc** `agent-2` còn đang 
 
 Output "📋 Checklist Deliverable" của `python check_production_ready.py` (phải là `PASS 12/12`):
 
+Chạy `python check_production_ready.py` (bản đầy đủ) trong WSL2 Ubuntu, Python 3.11, có Docker:
+
 ```text
-<!-- TODO: dán sau khi chạy bản đầy đủ có Docker, trong WSL2 -->
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 43/43 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+```
+
+Vài số đo trong lần chạy đó: image 238 MB; rate limit trả 429 sau 5 request (`RATE_LIMIT_PER_MINUTE=5`); `docker stop` exit code 0 trong 0.9s.
+
+Tôi tự chạy lại script chấm đầy đủ trong WSL2: `PASS 12/12`, 43/43 checks, image 238 MB, `docker stop` exit code 0 trong 0.8s.
+
+Tôi cũng tự gọi agent chạy bằng `docker compose -p k5-day14-final up -d --build` (`AGENT_API_KEY=dev-key` là key thử trên máy):
+
+```text
+$ curl -i localhost:8000/ready
+HTTP/1.1 200 OK
+$ curl -i -X POST localhost:8000/ask -H 'Content-Type: application/json' -d '{"question":"Hello"}'
+HTTP/1.1 401 Unauthorized
+$ curl -i -X POST localhost:8000/ask -H 'X-API-Key: dev-key' -H 'Content-Type: application/json' -d '{"question":"Hello"}'
+HTTP/1.1 200 OK
 ```
 
 ---
@@ -693,3 +725,4 @@ Mỗi lần dùng AI cho code Part 6 hoặc câu trả lời, ghi: hỏi gì, nh
 | 2 | Chạy và hoàn thiện Part 4 (Claude Code) | AI chạy các lệnh Part 4 trên máy tôi, viết câu trả lời và hàm `check_budget` dùng Redis, test trên Redis tạm | Tôi đối chiếu với `CODE_LAB.md` (dòng 3) và tự chạy lại vòng lặp 20 request trên PowerShell: 10 lần 200, 10 lần 429 |
 | 3 | Yêu cầu review lại Part 4 theo CP3 | AI chạy lại 20 request, dán `curl -i`, bổ sung implement cost guard | Tôi phát hiện bản đầu chỉ chạy 15 request, trong khi `CODE_LAB.md` yêu cầu 20 |
 | 4 | Chạy và hoàn thiện Part 5 (Claude Code) | AI chạy các bài 5.1–5.5 trên máy tôi (kèm thử dừng instance, tắt Redis, lưu state trong RAM) và viết câu trả lời | Tôi tự chạy lại stack 3 instance với `test_stateless.py` (3 instance, 10 message) và bài SIGTERM (200, exit code 0) |
+| 5 | Làm Part 6 (Claude Code) | AI viết code trong `06-lab-complete/` (app, Dockerfile, compose, file deploy), chạy script chấm trong WSL2 (PASS 12/12) và test thêm xử lý lỗi qua `docker compose` | Tôi tự chạy script chấm (PASS 12/12) và gọi agent qua `docker compose`: `/ready` 200, `/ask` không key 401, có key 200 |
