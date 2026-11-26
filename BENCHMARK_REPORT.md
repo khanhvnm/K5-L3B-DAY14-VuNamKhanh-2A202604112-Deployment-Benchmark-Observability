@@ -35,7 +35,7 @@
 
 - Từ 1 lên 10, RPS tăng 9,3 lần (gần tuyến tính) và p95 gần như không đổi, vì agent async và phần lớn thời gian là chờ LLM.
 - Từ 10 lên 50, concurrency gấp 5 nhưng RPS chỉ gấp 2,8. Với 300 request, mỗi mức chạy rất ngắn nên vài request chậm khoảng 1,7 giây kéo dài tổng thời gian.
-- Ở 100, RPS **giảm** còn 48,63 và p95 lên 3,9 giây. Tôi đo phụ hai đợt để tìm nguyên nhân (file trong [`reports/extra/`](reports/extra/), mỗi loại 2 lần):
+- Ở 100, RPS **giảm** còn 48,63 và p95 lên 3,9 giây. Tôi đo phụ hai đợt để tìm nguyên nhân (file trong [`06-lab-complete/benchmark-observability/extra-evidence/`](06-lab-complete/benchmark-observability/extra-evidence/), mỗi loại 2 lần):
 
 | Đợt | Phép đo phụ | RPS | p95 client (ms) | p95 server (ms) |
 |---|---|---|---|---|
@@ -91,7 +91,7 @@ Chỉ sửa `utils/mock_llm.py` của bản develop, không sửa `golden_datase
 
 ## 4. Observability stack (production)
 
-Số đo từ Prometheus và `docker stats` ở mục 4 và 5 được ghi lại trong [`reports/extra/cp8_so_do_ghi_lai.txt`](reports/extra/cp8_so_do_ghi_lai.txt).
+Số đo từ Prometheus và `docker stats` ở mục 4 và 5 được ghi lại trong [`06-lab-complete/benchmark-observability/extra-evidence/cp8_so_do_ghi_lai.txt`](06-lab-complete/benchmark-observability/extra-evidence/cp8_so_do_ghi_lai.txt).
 
 Stack chạy bằng `docker compose -p k5-day14-observability up -d --build`, 2 agent (mỗi agent giới hạn 0.5 CPU, 256 MB), Locust headless 30 user làm tải nền.
 

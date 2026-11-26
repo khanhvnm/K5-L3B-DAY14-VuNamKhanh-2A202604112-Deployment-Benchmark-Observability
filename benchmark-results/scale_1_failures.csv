@@ -1,2 +1,0 @@
-Method,Name,Error,Occurrences,First Seen,Last Seen
-POST,/ask,HTTPError('503 Server Error: Service Unavailable for url: /ask'),58,2026-11-26T11:20:49Z,2026-11-26T11:22:41Z
