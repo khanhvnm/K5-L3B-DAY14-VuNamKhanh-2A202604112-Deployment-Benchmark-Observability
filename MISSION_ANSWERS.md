@@ -181,17 +181,44 @@ Header `Server: nginx` và các header bảo mật (`X-Frame-Options`, `X-Conten
 
 ## Part 3 — Cloud Deployment
 
-- Nền tảng chính: <!-- TODO Railway hoặc Render -->
-- URL public: <!-- TODO -->
+- Nền tảng chính: **Railway**, deploy agent Part 6 kèm Redis.
+- URL public: https://agent-production-8ac38638.up.railway.app
 - Chi tiết deploy: xem [DEPLOYMENT.md](DEPLOYMENT.md)
+
+Kết quả 4 lệnh tự kiểm (CP6):
+
+```text
+BASE=https://agent-production-8ac38638.up.railway.app
+health 200
+ready 200
+ask no key 401
+ask with key 200
+```
+
+Lỗi gặp khi deploy: chạy `railway up` ở gốc repo thì Railway build nhầm một Dockerfile Go ví dụ (`go.mod file not found`). Sửa bằng `railway up ./06-lab-complete --path-as-root --service agent`.
 
 ### So sánh `railway.toml` và `render.yaml`
 
-<!-- TODO: khác nhau chỗ nào, vì sao -->
+| | `railway.toml` | `render.yaml` |
+|---|---|---|
+| Định dạng | TOML | YAML (Blueprint) |
+| Phạm vi | Cách build và deploy **một service** | Khai báo **toàn bộ hạ tầng**: web service và Redis (`keyvalue`) |
+| Build | `builder = "DOCKERFILE"`, `dockerfilePath` | `runtime: docker`, `rootDir: 06-lab-complete` |
+| Health check | `healthcheckPath = "/health"`, `healthcheckTimeout = 30` | `healthCheckPath: /health` |
+| Restart | `restartPolicyType = "ON_FAILURE"`, tối đa 3 lần | Không khai báo, nền tảng tự quản |
+| Biến môi trường | Không nằm trong file, đặt bằng CLI hoặc dashboard | Khai báo trong `envVars` |
+| Secret | `railway variable set AGENT_API_KEY=...` | `generateValue: true`, Render tự sinh |
+| Redis | `railway add --database redis`, rồi `REDIS_URL=${{Redis.REDIS_URL}}` | `fromService` lấy `connectionString` |
 
-### Exercise 3.3: Pipeline Cloud Run (3–5 dòng)
+Vì sao khác: Railway coi file config là cách chạy một service, còn database và biến môi trường quản lý trong project. Render Blueprint là Infrastructure as Code, dựng cả stack từ một file. Tôi chỉ deploy Railway; `render.yaml` chưa được chạy thử trên Render.
 
-<!-- TODO: đọc 03-cloud-deployment/production-cloud-run/cloudbuild.yaml và service.yaml, mô tả các bước CI/CD -->
+### Exercise 3.3: Pipeline Cloud Run
+
+1. `cloudbuild.yaml` chạy 4 bước nối tiếp (`waitFor`) khi push lên `main`: **test** (`pytest tests/`) → **build** image Docker (tag `$COMMIT_SHA` và `latest`, dùng `--cache-from`).
+2. → **push** image lên Container Registry → **deploy** lên Cloud Run vùng `asia-southeast1` (1–10 instance, 512Mi, timeout 60s). Test fail thì các bước sau không chạy.
+3. `OPENAI_API_KEY` lấy từ Secret Manager (`--set-secrets`), không nằm trong file.
+4. `service.yaml` mô tả service dạng IaC: tài nguyên, `containerConcurrency: 80`, secret, `livenessProbe` `/health` và `startupProbe` `/ready`.
+5. Nhận xét: thư mục mẫu không có `tests/` và `requirements.txt`, nên bước test chưa chạy được nguyên trạng.
 
 ---
 
@@ -726,3 +753,4 @@ Mỗi lần dùng AI cho code Part 6 hoặc câu trả lời, ghi: hỏi gì, nh
 | 3 | Yêu cầu review lại Part 4 theo CP3 | AI chạy lại 20 request, dán `curl -i`, bổ sung implement cost guard | Tôi phát hiện bản đầu chỉ chạy 15 request, trong khi `CODE_LAB.md` yêu cầu 20 |
 | 4 | Chạy và hoàn thiện Part 5 (Claude Code) | AI chạy các bài 5.1–5.5 trên máy tôi (kèm thử dừng instance, tắt Redis, lưu state trong RAM) và viết câu trả lời | Tôi tự chạy lại stack 3 instance với `test_stateless.py` (3 instance, 10 message) và bài SIGTERM (200, exit code 0) |
 | 5 | Làm Part 6 (Claude Code) | AI viết code trong `06-lab-complete/` (app, Dockerfile, compose, file deploy), chạy script chấm trong WSL2 (PASS 12/12) và test thêm xử lý lỗi qua `docker compose` | Tôi tự chạy script chấm (PASS 12/12) và gọi agent qua `docker compose`: `/ready` 200, `/ask` không key 401, có key 200 |
+| 6 | Deploy Railway và viết Part 3 (Claude Code) | AI hướng dẫn lệnh Railway, chỉ ra lỗi build nhầm thư mục, viết `DEPLOYMENT.md` và mục Part 3 | Tôi tự đăng nhập, tạo service, đặt biến, deploy và chạy 4 lệnh tự kiểm: 200, 200, 401, 200 |
