@@ -476,17 +476,200 @@ State nằm trong RAM (`self._records`), nên mất khi restart và không chia 
 
 ## Part 5 — Scaling & Reliability
 
-### Exercise 5.1–5.3: Health, readiness, graceful shutdown
+Môi trường: Docker trên Windows. Bản develop chạy trong container Linux `python:3.11-slim` (app là PID 1) vì Windows không gửi được SIGTERM. Bản production chạy bằng Docker Compose, project `k5-day14-scaling`, cổng 8080.
 
-<!-- TODO: liveness (/health) khác readiness (/ready) thế nào -->
+### Exercise 5.1: Health checks (`05-scaling-reliability/develop/app.py`)
 
-### Exercise 5.4–5.5: Nhiều instance và stateless
+Code mẫu đã có sẵn hai endpoint, tôi chạy và đọc code.
 
 ```text
-<!-- TODO: output docker compose -p k5-day14-scaling up -d --build --scale agent=3 và python test_stateless.py -->
+$ curl -i http://localhost:8000/health
+HTTP/1.1 200 OK
+{"status":"ok","uptime_seconds":1.7,"version":"1.0.0","environment":"development","timestamp":"2026-11-26T09:45:28.351722+00:00","checks":{"memory":{"status":"ok","used_percent":8.8}}}
+
+$ curl -i http://localhost:8000/ready
+HTTP/1.1 200 OK
+{"ready":true,"in_flight_requests":1}
 ```
 
-Giải thích: <!-- TODO: vì sao state trong RAM hỏng khi chạy nhiều instance, kết quả test nói gì -->
+(`in_flight_requests` bằng 1 vì middleware đếm cả chính request `/ready`.)
+
+| | `/health` (liveness) | `/ready` (readiness) |
+|---|---|---|
+| Câu hỏi | Process còn sống không? | Có nhận traffic được chưa? |
+| Khi fail | Platform **restart** container | Load balancer **ngừng gửi** request, không restart |
+| Khi nào fail | Process treo hoặc chết | Đang khởi động, đang tắt, mất dependency (Redis) |
+
+Bằng chứng khi tắt Redis ở bản production (gọi thẳng bên trong container `agent-1`):
+
+```text
+Redis chạy:
+/health HTTP 200 {"status":"ok",...,"redis_connected":true}
+/ready  HTTP 200 {"ready":true,...}
+
+Redis tắt:
+/health HTTP 200 {"status":"degraded",...,"redis_connected":false}
+/ready  HTTP 503 {"detail":"Redis not available"}
+```
+
+Nếu `/health` cũng fail khi Redis chết, platform sẽ restart liên tục mọi instance, trong khi restart không sửa được Redis.
+
+### Exercise 5.2: Graceful shutdown
+
+Gửi một request (mock LLM trễ 3 giây), 1 giây sau gửi SIGTERM bằng `docker kill -s TERM`:
+
+```text
+$ curl -X POST "http://localhost:8000/ask?question=Long%20task"   (chạy nền)
+$ docker kill -s TERM k5-day14-p5-dev                             (sau 1 giây)
+
+{"answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."} | HTTP 200 | 3.230007s
+curl exit 0
+exit code: 0
+```
+
+Log của container:
+
+```text
+INFO:     172.17.0.1:38080 - "POST /ask?question=Long%20task HTTP/1.1" 200 OK
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+2026-11-26 09:45:32,052 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 09:45:32,052 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [1]
+2026-11-26 09:45:32,053 INFO Received signal 15 — uvicorn will handle graceful shutdown
+```
+
+Request đang chạy vẫn hoàn thành (200), sau đó process tự thoát với exit code 0.
+
+Nhận xét:
+- Việc chờ request là do **uvicorn** làm (`timeout_graceful_shutdown=30`): ngừng nhận kết nối mới, chờ request dở, rồi mới chạy phần shutdown của `lifespan`.
+- `handle_sigterm` chỉ ghi log, và dòng log này xuất hiện **sau cùng** vì uvicorn bắt tín hiệu trước, tắt xong mới chuyển lại cho handler của app.
+- `ask_agent` là `async def` nhưng mock LLM dùng `time.sleep`, nên theo code thì nó chặn event loop trong 3 giây. Code thật nên dùng client async hoặc `def` thường.
+
+Tôi tự chạy lại trên PowerShell:
+
+```text
+> Start-Sleep 1; docker kill -s TERM k5-day14-p5-dev; $p.WaitForExit()
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:54:14 GMT
+{"answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+> "exit code: $(docker wait k5-day14-p5-dev)"
+exit code: 0
+> docker logs --tail 7 k5-day14-p5-dev
+INFO:     172.17.0.1:44342 - "POST /ask?question=Long HTTP/1.1" 200 OK
+INFO:     Waiting for application shutdown.
+2026-11-26 09:54:17,778 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 09:54:17,778 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [1]
+2026-11-26 09:54:17,779 INFO Received signal 15 — uvicorn will handle graceful shutdown
+```
+
+### Exercise 5.3: Stateless design (`05-scaling-reliability/production/app.py`)
+
+Anti-pattern là lưu hội thoại trong dict của process. Mỗi instance có RAM riêng, nên request sau đi vào instance khác sẽ không thấy history, và restart là mất. Bản production lưu session vào Redis (`save_session`, `load_session`, key `session:<id>`, TTL 3600 giây), nên instance nào cũng phục vụ được.
+
+Thử anti-pattern: chạy 2 instance **không có Redis** (app tự rơi về lưu trong RAM), tạo hội thoại ở instance A rồi đọc ở instance B:
+
+```text
+chat on A: {...,"served_by":"mem-a","storage":"in-memory"}
+history on A: 200
+history on B: {"detail":"Session 82b479d5-9041-4a51-b718-b9c46e10fb11 not found or expired"} | HTTP 404
+```
+
+Hạn chế còn lại của code mẫu:
+- Khi không kết nối được Redis lúc khởi động, app âm thầm chuyển sang RAM thay vì báo lỗi, và `/ready` vẫn trả 200. Trên production đây là lỗi khó phát hiện.
+- `append_to_history` đọc rồi ghi lại cả session, nên hai request song song cùng session có thể ghi đè nhau.
+- Trường `turn` bị lệch 1: request đầu tiên đã trả `turn: 2`, vì history được đọc sau khi đã thêm câu hỏi rồi còn cộng thêm 1.
+
+### Exercise 5.4: Load balancing
+
+```text
+$ docker compose -p k5-day14-scaling up -d --build --scale agent=3
+$ docker compose -p k5-day14-scaling ps
+NAME                       SERVICE   STATUS                    PORTS
+k5-day14-scaling-agent-1   agent     Up 16 seconds (healthy)   8000/tcp
+k5-day14-scaling-agent-2   agent     Up 16 seconds (healthy)   8000/tcp
+k5-day14-scaling-agent-3   agent     Up 15 seconds (healthy)   8000/tcp
+k5-day14-scaling-nginx-1   nginx     Up 15 seconds             0.0.0.0:8080->80/tcp, [::]:8080->80/tcp
+k5-day14-scaling-redis-1   redis     Up 26 seconds (healthy)   6379/tcp
+```
+
+10 request `POST /chat` qua Nginx:
+
+```text
+request 1  | HTTP/1.1 200 OK | instance-72f84c | redis | X-Served-By: 172.19.0.4:8000
+request 2  | HTTP/1.1 200 OK | instance-ae3753 | redis | X-Served-By: 172.19.0.5:8000
+request 3  | HTTP/1.1 200 OK | instance-5f502e | redis | X-Served-By: 172.19.0.3:8000
+request 4  | HTTP/1.1 200 OK | instance-72f84c | redis | X-Served-By: 172.19.0.4:8000
+request 5  | HTTP/1.1 200 OK | instance-ae3753 | redis | X-Served-By: 172.19.0.5:8000
+request 6  | HTTP/1.1 200 OK | instance-5f502e | redis | X-Served-By: 172.19.0.3:8000
+request 7  | HTTP/1.1 200 OK | instance-72f84c | redis | X-Served-By: 172.19.0.4:8000
+request 8  | HTTP/1.1 200 OK | instance-ae3753 | redis | X-Served-By: 172.19.0.5:8000
+request 9  | HTTP/1.1 200 OK | instance-5f502e | redis | X-Served-By: 172.19.0.3:8000
+request 10 | HTTP/1.1 200 OK | instance-72f84c | redis | X-Served-By: 172.19.0.4:8000
+```
+
+Đếm dòng `POST /chat` trong `docker compose logs agent`: `agent-1` 3, `agent-2` 4, `agent-3` 3. Nginx chia round-robin đều cho 3 instance.
+
+### Exercise 5.5: Test stateless
+
+```text
+$ python test_stateless.py
+Session ID: c3fe29c5-a304-4a3f-9695-1b4689d613d7
+Request 1: [instance-ae3753]
+Request 2: [instance-5f502e]
+Request 3: [instance-72f84c]
+Request 4: [instance-ae3753]
+Request 5: [instance-5f502e]
+Total requests: 5
+Instances used: {'instance-5f502e', 'instance-ae3753', 'instance-72f84c'}
+✅ All requests served despite different instances!
+--- Conversation History ---
+Total messages: 10
+✅ Session history preserved across all instances via Redis!
+```
+
+(Output đã bỏ phần nội dung câu hỏi và trả lời.)
+
+Giải thích: 5 request của cùng một session đi qua 3 instance khác nhau, history vẫn đủ 10 message (5 user, 5 assistant) vì state nằm trong Redis dùng chung.
+
+Tôi tự chạy lại stack (`up -d --build --scale agent=3`, 3 agent `healthy`) và `python test_stateless.py` trên PowerShell:
+
+```text
+Session ID: ed69fd47-5785-43e5-b1fb-08a4bf4c504c
+Request 1: [instance-3aeaff]
+Request 2: [instance-820b46]
+Request 3: [instance-e5db99]
+Request 4: [instance-3aeaff]
+Request 5: [instance-820b46]
+Total requests: 5
+Instances used: {'instance-3aeaff', 'instance-e5db99', 'instance-820b46'}
+✅ All requests served despite different instances!
+--- Conversation History ---
+Total messages: 10
+✅ Session history preserved across all instances via Redis!
+```
+
+(Output đã bỏ phần nội dung câu hỏi và trả lời. Sau đó đã `docker compose -p k5-day14-scaling down`.)
+
+Script không tự tắt instance, nên tôi thử thêm: tạo session, `docker stop k5-day14-scaling-agent-2`, rồi gửi tiếp 6 request cùng session.
+
+```text
+HTTP 200 | instance-ae3753 | turn 2 | session 41e6d3ce   (trước khi dừng)
+HTTP 200 | instance-5f502e | turn 3 | session 41e6d3ce
+HTTP 200 | instance-ae3753 | turn 4 | session 41e6d3ce
+HTTP 200 | instance-5f502e | turn 5 | session 41e6d3ce
+HTTP 200 | instance-ae3753 | turn 6 | session 41e6d3ce
+HTTP 200 | instance-5f502e | turn 7 | session 41e6d3ce
+HTTP 200 | instance-ae3753 | turn 8 | session 41e6d3ce
+history "count":14
+```
+
+Cả 6 request đều 200, traffic chuyển sang 2 instance còn lại và hội thoại không mất (7 lượt = 14 message).
+
+Quan sát thêm về Nginx: khi Redis tắt **trong lúc** `agent-2` còn đang dừng, `/ready` qua Nginx trả `502 Bad Gateway` chứ không phải 503. `proxy_next_upstream` thử lần lượt cả 3 địa chỉ, địa chỉ cuối là container đã dừng. Khi đủ 3 agent, cùng thử nghiệm trả `503 {"detail":"Redis not available"}`.
 
 ---
 
@@ -509,3 +692,4 @@ Mỗi lần dùng AI cho code Part 6 hoặc câu trả lời, ghi: hỏi gì, nh
 | 1 | Hướng dẫn Part 1, 2 và điền `MISSION_ANSWERS.md` (Claude Code) | Phân tích anti-pattern, câu trả lời Dockerfile, bảng so sánh; output lệnh Part 1, 2 do tôi chạy và gửi lại | Tôi tự chạy lệnh Part 1, 2. Lệnh JSON trên PowerShell trả 500 do mất dấu nháy, sau đó gửi body qua file thì 200 |
 | 2 | Chạy và hoàn thiện Part 4 (Claude Code) | AI chạy các lệnh Part 4 trên máy tôi, viết câu trả lời và hàm `check_budget` dùng Redis, test trên Redis tạm | Tôi đối chiếu với `CODE_LAB.md` (dòng 3) và tự chạy lại vòng lặp 20 request trên PowerShell: 10 lần 200, 10 lần 429 |
 | 3 | Yêu cầu review lại Part 4 theo CP3 | AI chạy lại 20 request, dán `curl -i`, bổ sung implement cost guard | Tôi phát hiện bản đầu chỉ chạy 15 request, trong khi `CODE_LAB.md` yêu cầu 20 |
+| 4 | Chạy và hoàn thiện Part 5 (Claude Code) | AI chạy các bài 5.1–5.5 trên máy tôi (kèm thử dừng instance, tắt Redis, lưu state trong RAM) và viết câu trả lời | Tôi tự chạy lại stack 3 instance với `test_stateless.py` (3 instance, 10 message) và bài SIGTERM (200, exit code 0) |
