@@ -179,3 +179,333 @@ Header `Server: nginx` và các header bảo mật (`X-Frame-Options`, `X-Conten
 
 ---
 
+## Part 3 — Cloud Deployment
+
+- Nền tảng chính: <!-- TODO Railway hoặc Render -->
+- URL public: <!-- TODO -->
+- Chi tiết deploy: xem [DEPLOYMENT.md](DEPLOYMENT.md)
+
+### So sánh `railway.toml` và `render.yaml`
+
+<!-- TODO: khác nhau chỗ nào, vì sao -->
+
+### Exercise 3.3: Pipeline Cloud Run (3–5 dòng)
+
+<!-- TODO: đọc 03-cloud-deployment/production-cloud-run/cloudbuild.yaml và service.yaml, mô tả các bước CI/CD -->
+
+---
+
+## Part 4 — API Security
+
+Môi trường: chạy trực tiếp trên máy (Python 3.15), bản develop và production lần lượt dùng cổng 8000. Token đã che.
+
+### Exercise 4.1: API key (`04-api-gateway/develop/app.py`)
+
+- **Key được check ở đâu:** hàm `verify_api_key` (dòng 39-54), gắn vào `/ask` bằng `Depends(verify_api_key)`. Hàm đọc header `X-API-Key` (`APIKeyHeader`) và so với biến môi trường `AGENT_API_KEY`.
+- **Sai key thì sao:** thiếu key trả **401**, key sai trả **403**. (Lưu ý: script chấm Part 6 yêu cầu cả hai trường hợp đều là 401.)
+- **Rotate key:** đổi giá trị `AGENT_API_KEY` rồi khởi động lại app. Key không nằm trong code nên không phải sửa hay build lại.
+
+Chạy bằng `AGENT_API_KEY=secret-key-123 python app.py`. Kết quả:
+
+```text
+$ curl -i -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/1.1 401 Unauthorized
+date: Thu, 26 Nov 2026 09:32:29 GMT
+server: uvicorn
+content-length: 67
+content-type: application/json
+
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+
+$ curl -i -X POST http://localhost:8000/ask -H "X-API-Key: wrong-key" -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/1.1 403 Forbidden
+date: Thu, 26 Nov 2026 09:32:30 GMT
+server: uvicorn
+content-length: 29
+content-type: application/json
+
+{"detail":"Invalid API key."}
+
+$ curl -i -X POST http://localhost:8000/ask -H "X-API-Key: secret-key-123" -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:32:30 GMT
+server: uvicorn
+content-length: 122
+content-type: application/json
+
+{"question":"Hello","answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận."}
+```
+
+### Exercise 4.2: JWT (`04-api-gateway/production`)
+
+Flow (`auth.py`): `POST /auth/token` đổi username/password lấy JWT (HS256, hết hạn sau 60 phút). Client gửi `Authorization: Bearer <token>`. Server kiểm tra chữ ký, lấy `sub` và `role` từ token, không cần tra database mỗi request. Tài khoản dùng: `student` / `demo123`.
+
+```text
+$ curl -i -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question":"Explain JWT"}'
+HTTP/1.1 401 Unauthorized
+date: Thu, 26 Nov 2026 09:32:48 GMT
+server: uvicorn
+www-authenticate: Bearer
+content-length: 76
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"detail":"Authentication required. Include: Authorization: Bearer <token>"}
+
+$ curl -i -X POST http://localhost:8000/auth/token -H "Content-Type: application/json" -d '{"username":"student","password":"demo123"}'
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:32:49 GMT
+server: uvicorn
+content-length: 307
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"access_token":"eyJhbGciOiJI...<masked>","token_type":"bearer","expires_in_minutes":60,"hint":"Include in header: Authorization: Bearer eyJhbGciOiJI...<masked>"}
+
+$ curl -i -X POST http://localhost:8000/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{"question":"Explain JWT"}'
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:32:49 GMT
+server: uvicorn
+content-length: 215
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"question":"Explain JWT","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":9,"budget_remaining_usd":2.1e-05}}
+```
+
+Ghi chú: trường `budget_remaining_usd` trong response `/ask` thực chất trả `usage.total_cost_usd` (số tiền **đã dùng**, nên tăng dần qua từng request), không phải số còn lại. Số còn lại đúng nằm ở `/me/usage` (`0.999788`).
+
+### Exercise 4.3: Rate limiting (`rate_limiter.py`)
+
+- **Algorithm:** sliding window (không phải token bucket). Mỗi user có một `deque` timestamp, timestamp ngoài cửa sổ 60 giây bị loại, nếu còn từ `max_requests` trở lên thì trả 429. Docstring gọi là "Sliding Window Counter", nhưng vì lưu từng timestamp nên đúng ra là sliding window log. Request bị 429 không được ghi vào cửa sổ.
+- **Limit:** user (role `user`) 10 request/phút, admin 100 request/phút (`rate_limiter_user`, `rate_limiter_admin`).
+- **Bypass cho admin:** không bypass hoàn toàn. `app.py` chọn limiter theo `role` trong JWT, tài khoản admin (`teacher`) dùng limiter 100 req/phút.
+
+Vòng lặp **20 request** bằng token `student`, chạy sau khi chờ 61 giây cho cửa sổ reset. Mỗi request gọi bằng `curl -i`; dưới đây là dòng trạng thái và body của cả 20 lần:
+
+```bash
+for i in {1..20}; do
+  curl -i -X POST http://localhost:8000/ask -H "Authorization: Bearer $TOKEN" \
+    -H "Content-Type: application/json" -d "{\"question\":\"Test $i\"}"
+  echo ""
+done
+```
+
+```text
+request 1  | HTTP/1.1 200 OK | {"question":"Test 1","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":9,"budget_remaining_usd":4.2e-05}}
+request 2  | HTTP/1.1 200 OK | {"question":"Test 2","answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận.","usage":{"requests_remaining":8,"budget_remaining_usd":6.1e-05}}
+request 3  | HTTP/1.1 200 OK | {"question":"Test 3","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé.","usage":{"requests_remaining":7,"budget_remaining_usd":7.7e-05}}
+request 4  | HTTP/1.1 200 OK | {"question":"Test 4","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":6,"budget_remaining_usd":9.8e-05}}
+request 5  | HTTP/1.1 200 OK | {"question":"Test 5","answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận.","usage":{"requests_remaining":5,"budget_remaining_usd":0.000116}}
+request 6  | HTTP/1.1 200 OK | {"question":"Test 6","answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận.","usage":{"requests_remaining":4,"budget_remaining_usd":0.000135}}
+request 7  | HTTP/1.1 200 OK | {"question":"Test 7","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":3,"budget_remaining_usd":0.000156}}
+request 8  | HTTP/1.1 200 OK | {"question":"Test 8","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":2,"budget_remaining_usd":0.000177}}
+request 9  | HTTP/1.1 200 OK | {"question":"Test 9","answer":"Tôi là AI agent được deploy lên cloud. Câu hỏi của bạn đã được nhận.","usage":{"requests_remaining":1,"budget_remaining_usd":0.000196}}
+request 10 | HTTP/1.1 200 OK | {"question":"Test 10","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé.","usage":{"requests_remaining":0,"budget_remaining_usd":0.000212}}
+request 11 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":56}}
+request 12 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":56}}
+request 13 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":55}}
+request 14 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":55}}
+request 15 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":55}}
+request 16 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":54}}
+request 17 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":54}}
+request 18 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":54}}
+request 19 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":53}}
+request 20 | HTTP/1.1 429 Too Many Requests | {"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":53}}
+```
+
+Output `curl -i` đầy đủ của request 1 (200):
+
+```text
+HTTP/1.1 200 OK
+date: Thu, 26 Nov 2026 09:33:50 GMT
+server: uvicorn
+content-length: 210
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"question":"Test 1","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic.","usage":{"requests_remaining":9,"budget_remaining_usd":4.2e-05}}
+```
+
+Output `curl -i` đầy đủ của request 11 (429):
+
+```text
+HTTP/1.1 429 Too Many Requests
+date: Thu, 26 Nov 2026 09:33:55 GMT
+server: uvicorn
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1795685696
+retry-after: 56
+content-length: 98
+content-type: application/json
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":56}}
+```
+
+Quan sát khi chạm limit: 10 request đầu trả 200, `requests_remaining` giảm từ 9 về 0. Từ request 11 trả 429, có header `retry-after`, `x-ratelimit-limit`, `x-ratelimit-remaining: 0`, và `retry_after_seconds` giảm dần theo thời gian.
+
+Tôi tự chạy lại vòng lặp 20 request trên Windows PowerShell (token `student`, body gửi qua file `ask.json`):
+
+```powershell
+1..20 | ForEach-Object {
+  curl.exe -s -o NUL -w "request $_ -> HTTP %{http_code}`n" -X POST http://localhost:8000/ask -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" --data-binary "@ask.json"
+}
+```
+
+```text
+request 1 -> HTTP 200
+request 2 -> HTTP 200
+request 3 -> HTTP 200
+request 4 -> HTTP 200
+request 5 -> HTTP 200
+request 6 -> HTTP 200
+request 7 -> HTTP 200
+request 8 -> HTTP 200
+request 9 -> HTTP 200
+request 10 -> HTTP 200
+request 11 -> HTTP 429
+request 12 -> HTTP 429
+request 13 -> HTTP 429
+request 14 -> HTTP 429
+request 15 -> HTTP 429
+request 16 -> HTTP 429
+request 17 -> HTTP 429
+request 18 -> HTTP 429
+request 19 -> HTTP 429
+request 20 -> HTTP 429
+```
+
+Kết quả khớp với lần chạy trên: 10 lần 200, sau đó 10 lần 429.
+
+Kiểm tra limit của admin: gọi 20 lần liên tục bằng token `teacher` (tài khoản `teacher` / `teach456`), đếm mã HTTP bằng `sort | uniq -c`, cả 20 lần đều 200:
+
+```text
+     20 200
+```
+
+### Exercise 4.4: Cost guard (`cost_guard.py`)
+
+Cách làm:
+- Mỗi user có một `UsageRecord` đếm token đầu vào/ra theo ngày. Chi phí tính theo giá mỗi 1K token (`PRICE_PER_1K_INPUT_TOKENS`, `PRICE_PER_1K_OUTPUT_TOKENS`).
+- `check_budget` chạy **trước** khi gọi LLM: vượt budget cá nhân ($1/ngày) trả **402**, vượt budget toàn hệ thống ($10/ngày) trả **503**, đạt 80% thì ghi cảnh báo.
+- `record_usage` chạy **sau** khi gọi LLM để cộng dồn token và chi phí. Sang ngày mới thì `_get_record` tạo record mới (reset theo ngày).
+
+Số liệu thật sau vòng lặp 4.3 (`GET /me/usage`; 11 request = 1 lần ở 4.2 + 10 lần 200 ở 4.3, request bị 429 không tính tiền):
+
+```text
+{"user_id":"student","date":"2026-11-26","requests":11,"input_tokens":44,"output_tokens":342,"cost_usd":0.000212,"budget_usd":1.0,"budget_remaining_usd":0.999788,"budget_used_pct":0.0}
+```
+
+Mỗi request chỉ tốn khoảng $0.00002 nên không thể chạm budget $1 bằng vài request qua HTTP. Để kiểm tra nhánh 402, tôi tạo `CostGuard(daily_budget_usd=0.0005)` trong một script riêng (không sửa code trong repo) và gọi lặp `check_budget` rồi `record_usage`:
+
+```text
+call 1: OK  cost_usd=0.00021
+call 2: OK  cost_usd=0.00042
+call 3: OK  cost_usd=0.00063
+call 4: HTTP 402  {'error': 'Daily budget exceeded', 'used_usd': 0.00063, 'budget_usd': 0.0005, 'resets_at': 'midnight UTC'}
+```
+
+Call 3 vẫn qua vì `check_budget` kiểm tra **trước** khi gọi (lúc đó mới dùng 0.00042 < 0.0005). Sau khi ghi nhận, tổng chi phí vượt budget nên call 4 trở đi bị chặn.
+
+#### Implement `check_budget` theo đề (Redis, $10/tháng, reset đầu tháng)
+
+```python
+from datetime import datetime, timezone
+
+MONTHLY_BUDGET_USD = 10.0
+
+# Kiểm tra và cộng dồn trong một script Lua để atomic
+_LUA = """
+local current = tonumber(redis.call('GET', KEYS[1]) or '0')
+if current + tonumber(ARGV[1]) > tonumber(ARGV[2]) then
+  return 0
+end
+redis.call('INCRBYFLOAT', KEYS[1], ARGV[1])
+redis.call('EXPIRE', KEYS[1], ARGV[3])
+return 1
+"""
+
+
+def check_budget(r, user_id: str, estimated_cost: float, now: datetime | None = None) -> bool:
+    """True nếu còn budget (và đã ghi nhận chi phí), False nếu sẽ vượt."""
+    now = now or datetime.now(timezone.utc)
+    key = f"budget:{user_id}:{now:%Y-%m}"  # sang tháng mới là key mới
+    ttl = 32 * 24 * 3600
+    return r.eval(_LUA, 1, key, estimated_cost, MONTHLY_BUDGET_USD, ttl) == 1
+```
+
+Khác lời giải mẫu trong `CODE_LAB.md`: lời giải mẫu `GET` rồi mới `INCRBYFLOAT`, nên nhiều request song song có thể cùng đọc giá trị cũ và cùng lọt qua. Ở đây hai bước nằm trong một script Lua nên atomic. Tháng tính theo UTC; key chứa `YYYY-MM` nên sang tháng mới tự tính lại từ 0, TTL 32 ngày để dọn key cũ. Khi hàm trả `False`, endpoint nên trả `402 Payment Required`.
+
+Test hàm trên Redis thật (container tạm `redis:7-alpine`):
+
+```text
+call 1: cost=4.0 -> True  spent=4
+call 2: cost=4.0 -> True  spent=8
+call 3: cost=4.0 -> False  spent=8
+call 4: cost=2.0 -> True  spent=10
+call 5: cost=0.01 -> False  spent=10
+thang moi (2026-12): True  spent= 4
+ttl (giay): 2764800
+50 request song song, 1$ moi request -> duoc phep: 10  spent= 10
+```
+
+#### Hạn chế của `cost_guard.py` có sẵn
+
+State nằm trong RAM (`self._records`), nên mất khi restart và không chia sẻ giữa nhiều instance. Vì vậy Part 6 lưu vào Redis. Ngoài ra, chi phí toàn hệ thống `_global_cost` không bao giờ được reset: `_global_today` được gán trong `__init__` nhưng không dùng ở đâu, nên budget "$10/ngày" thực chất cộng dồn cho tới khi restart.
+
+**Vì sao cần cả rate limit và cost guard:** rate limit bảo vệ **tốc độ** (chống spam, quá tải, brute force), còn cost guard bảo vệ **tiền** (một request dài vẫn tốn nhiều token, nên số request ít vẫn có thể cháy ngân sách). Chỉ có một trong hai sẽ để hở phía còn lại.
+
+---
+
+## Part 5 — Scaling & Reliability
+
+### Exercise 5.1–5.3: Health, readiness, graceful shutdown
+
+<!-- TODO: liveness (/health) khác readiness (/ready) thế nào -->
+
+### Exercise 5.4–5.5: Nhiều instance và stateless
+
+```text
+<!-- TODO: output docker compose -p k5-day14-scaling up -d --build --scale agent=3 và python test_stateless.py -->
+```
+
+Giải thích: <!-- TODO: vì sao state trong RAM hỏng khi chạy nhiều instance, kết quả test nói gì -->
+
+---
+
+## Part 6 — Final Project
+
+Output "📋 Checklist Deliverable" của `python check_production_ready.py` (phải là `PASS 12/12`):
+
+```text
+<!-- TODO: dán sau khi chạy bản đầy đủ có Docker, trong WSL2 -->
+```
+
+---
+
+## AI log
+
+Mỗi lần dùng AI cho code Part 6 hoặc câu trả lời, ghi: hỏi gì, nhận gì, tự sửa và tự kiểm tra thế nào.
+
+| # | Hỏi gì | Nhận được gì | Tự sửa / tự kiểm tra |
+|---|---|---|---|
+| 1 | Hướng dẫn Part 1, 2 và điền `MISSION_ANSWERS.md` (Claude Code) | Phân tích anti-pattern, câu trả lời Dockerfile, bảng so sánh; output lệnh Part 1, 2 do tôi chạy và gửi lại | Tôi tự chạy lệnh Part 1, 2. Lệnh JSON trên PowerShell trả 500 do mất dấu nháy, sau đó gửi body qua file thì 200 |
+| 2 | Chạy và hoàn thiện Part 4 (Claude Code) | AI chạy các lệnh Part 4 trên máy tôi, viết câu trả lời và hàm `check_budget` dùng Redis, test trên Redis tạm | Tôi đối chiếu với `CODE_LAB.md` (dòng 3) và tự chạy lại vòng lặp 20 request trên PowerShell: 10 lần 200, 10 lần 429 |
+| 3 | Yêu cầu review lại Part 4 theo CP3 | AI chạy lại 20 request, dán `curl -i`, bổ sung implement cost guard | Tôi phát hiện bản đầu chỉ chạy 15 request, trong khi `CODE_LAB.md` yêu cầu 20 |
