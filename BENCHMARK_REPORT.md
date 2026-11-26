@@ -88,64 +88,121 @@ Chỉ sửa `utils/mock_llm.py` của bản develop, không sửa `golden_datase
 
 ## 4. Observability stack (production)
 
+Stack chạy bằng `docker compose -p k5-day14-observability up -d --build`, 2 agent (mỗi agent giới hạn 0.5 CPU, 256 MB), Locust headless 30 user làm tải nền.
+
+Lưu ý: ở lần chạy đầu, agent restart liên tục với `ModuleNotFoundError: No module named 'uvicorn'`. User `agent` có home là `/app` nhưng package được copy vào `/home/agent/.local`. Tôi sửa `production/Dockerfile` bằng một dòng `ENV PYTHONUSERBASE=/home/agent/.local`.
+
+Unit test alert rules (`promtool test rules`): `SUCCESS`.
+
 ### 4.1 Screenshot
 
-- [ ] Dashboard Grafana khi đang có tải (thấy rõ Golden Signals)
-- [ ] Một trace chậm trong Jaeger (thấy span nào chiếm thời gian)
-- [ ] Một trace lỗi trong Jaeger (có event `exception`)
-- [ ] Trang Alerts của Prometheus với ít nhất 1 alert đang **firing**
+- [x] Dashboard Grafana khi đang có tải: [grafana-dashboard.png](screenshots/grafana-dashboard.png)
+- [x] Trace chậm trong Jaeger: [jaeger-slow-trace.png](screenshots/jaeger-slow-trace.png)
+- [x] Trace lỗi trong Jaeger, có event `exception`: [jaeger-error-trace.png](screenshots/jaeger-error-trace.png)
+- [x] Trang Alerts của Prometheus, 2 alert đang **firing**: [prometheus-alert-firing.png](screenshots/prometheus-alert-firing.png)
+
+**Trả lời Exercise 7.4** (đo lúc 17:59, 30 user):
+
+1. avg = 228 ms, p50 = 176 ms, p95 = 294 ms, p99 = 1798 ms. p95 chỉ cao hơn avg một ít, còn p99 cao gấp gần 8 lần avg: có một nhóm nhỏ request rất chậm (khoảng 3%, `MOCK_SLOW_RATE`) mà avg che mất.
+2. Có. Nginx chia đều: 9,55 và 9,53 req/s cho 2 instance (tổng 19,1 req/s).
+3. Input 1379 tokens/s, output 731 tokens/s. Input gồm system prompt, tài liệu retrieval và câu hỏi, còn output chỉ là câu trả lời.
+4. `curl http://localhost:8080/metrics` trả **404**. Nginx chặn `/metrics` để không lộ thông tin hệ thống ra ngoài; Prometheus scrape thẳng từng agent trong mạng nội bộ.
 
 ### 4.2 Thí nghiệm "phá hệ thống"
 
 | # | Thay đổi | Alert nào firing | Thời gian từ lúc đổi → firing | Panel nào phản ánh rõ nhất |
 |---|---|---|---|---|
-| A | `MOCK_ERROR_RATE=0.2` | | | |
-| B | `MOCK_SLOW_RATE=0.3` | | | |
-| C | `LLM_MODEL=mock-llm-large` | | | |
-| D | `docker pause` 1 instance | | | |
-| E | `AGENT_VERSION=v1` | | | |
+| A | `MOCK_ERROR_RATE=0.2` | `AgentHighErrorRate` | 99 giây (pending ở giây 39) | Error rate |
+| B | `MOCK_SLOW_RATE=0.3` | `AgentHighLatencyP95` | 154 giây (pending ở giây 34) | Latency p95/p99 |
+| C | `LLM_MODEL=mock-llm-large` | Không thực hiện | Không đo được | Cost burn rate |
+| D | `docker pause` 1 instance | Không thực hiện | | |
+| E | `AGENT_VERSION=v1` | Không thực hiện | | |
+
+A và B được áp dụng **cùng lúc** để hai alert cùng firing trong một ảnh; cả hai thời gian tính từ cùng một thời điểm đổi.
+
+Số đo trước và trong khi lỗi:
+
+| Chỉ số | Trước | Sau khi đổi A + B |
+|---|---|---|
+| Error rate | 0,95% | 21,5% |
+| p50 | 176 ms | 198 ms |
+| avg | 228 ms | 586 ms |
+| p95 | 294 ms | 1898 ms |
+| Traffic | 19,1 req/s | 15,4 req/s |
+
+**Phân tích:**
+- p50 gần như không đổi trong khi p95 tăng hơn 6 lần, nên alert latency phải đặt theo p95.
+- Thời gian tới firing gồm thời gian để cửa sổ `rate(...[1m])` vượt ngưỡng (34–39 giây) cộng thời gian `for` của rule (1 phút cho lỗi, 2 phút cho latency).
+- Không làm thí nghiệm C vì `LLMCostBurnRateHigh` **đã firing ngay ở cấu hình mặc định**: 30 user tạo chi phí khoảng $2,3/giờ, trên ngưỡng $2. Ngưỡng này cần hiệu chỉnh theo tải thực, nếu không sẽ gây alert fatigue.
 
 **Thí nghiệm E không làm alert nào firing. Bạn sẽ phát hiện loại sự cố này trong production bằng cách nào?**
 
-...
+Chất lượng giảm không làm lỗi hay latency xấu đi (v1 còn nhanh và rẻ hơn), nên metric hạ tầng vẫn xanh. Cần: chạy eval trên golden dataset trước khi deploy và chặn bằng quality gate (đã đo: v1 đạt 4,3%, gate fail với exit code 1); chạy eval định kỳ trên bản đang chạy; thu thập phản hồi người dùng; và đặt alert cho tín hiệu gián tiếp như retrieval hit ratio hoặc phiên bản agent đang chạy.
 
 ### 4.3 Debug bằng trace
 
-Chọn 1 trace chậm nhất bạn tìm được:
+Trace chậm nhất tìm được:
 
-- `trace_id`: ...
-- Tổng thời gian: ... ms
-- Span chiếm nhiều thời gian nhất: ... (... ms, ...%)
-- Dòng log tương ứng (grep theo `trace_id`):
+- `trace_id`: `a0fccb372440d6fed1da3b97ef1bf095`
+- Tổng thời gian: 2237,7 ms
+- Span chiếm nhiều thời gian nhất: `chat mock-llm-small` (2132,0 ms, 95%); `agent.retrieve_context` chỉ 21,4 ms
+- Dòng log tương ứng (cùng `trace_id`):
 
 ```json
+{"ts": "2026-11-26T10:58:08.206841+00:00", "level": "INFO", "service": "observable-agent", "instance": "7ff6cc5b661d", "event": "llm_call", "trace_id": "a0fccb372440d6fed1da3b97ef1bf095", "span_id": "8dc9aecec2c8f6ca", "request_id": "ebd9e14980e1", "model": "mock-llm-small", "agent_version": "v2", "input_tokens": 76, "output_tokens": 39, "cost_usd": 3.5e-05, "llm_ms": 1670.2}
+{"ts": "2026-11-26T10:58:08.210369+00:00", "level": "INFO", "service": "observable-agent", "instance": "7ff6cc5b661d", "event": "http_request", "trace_id": "a0fccb372440d6fed1da3b97ef1bf095", "span_id": "8dc9aecec2c8f6ca", "request_id": "ebd9e14980e1", "method": "POST", "route": "/ask", "status": 200, "ms": 2159.5}
+```
 
+Chậm là do bước gọi LLM, không phải retrieval hay code của agent. `llm_ms` = 1670 là độ trễ mock định tạo ra, còn span đo được 2132 ms. Phần chênh khoảng 460 ms có thể do container bị giới hạn CPU (tôi chưa kiểm chứng).
+
+Trace lỗi: `6cc4bedee1898a40069fd8c2a5453519`, tổng 119,9 ms, span `chat mock-llm-small` (95,5 ms) có event `exception`.
+
+```json
+{"ts": "2026-11-26T11:00:24.996002+00:00", "level": "INFO", "service": "observable-agent", "instance": "f8dc6a62685e", "event": "llm_error", "trace_id": "6cc4bedee1898a40069fd8c2a5453519", "span_id": "193d6029cf5f2a03", "request_id": "9c1291d20008", "error": "Upstream LLM error: 503 Service Unavailable (mock)"}
 ```
 
 ---
 
 ## 5. Benchmark scaling (production, Locust headless, 100 users, 2 phút)
 
+Dòng `/ask` trong `benchmark-results/scale_1_stats.csv` và `scale_3_stats.csv`:
+
 | Số instance | RPS | p50 (ms) | p95 (ms) | p99 (ms) | Failures |
 |---|---|---|---|---|---|
-| 1 | | | | | |
-| 3 | | | | | |
+| 1 | 55.58 | 220 | 1200 | 1700 | 58 / 6620 (0.88%) |
+| 3 | 59.08 | 200 | 290 | 1700 | 90 / 7039 (1.28%) |
 
-**Giải thích kết quả:** Scale có cải thiện p95 không? Nút thắt nằm ở đâu?
+Lệnh Locust phải thêm `--no-deps`:
 
-...
+```bash
+docker compose -p k5-day14-observability up -d --scale agent=3
+docker compose -p k5-day14-observability run --rm --no-deps locust -f /mnt/locust/locustfile.py \
+  --host http://nginx --headless -u 100 -r 10 -t 2m --csv /mnt/results/scale_3
+```
+
+Không có `--no-deps`, `compose run` khởi động lại các service phụ thuộc và đưa agent về `replicas: 2`. Lần chạy đầu của tôi gặp đúng lỗi này (cả hai lượt đều chạy 2 instance) nên đã bỏ và chạy lại. Ở lần chạy lại, số container là 1 và 3 trong suốt lúc đo.
+
+**Giải thích kết quả:** Có, scale từ 1 lên 3 giảm p95 từ 1200 ms xuống 290 ms (khoảng 4 lần).
+
+- Với 1 instance, một lần đo `docker stats` cho agent dùng 39,6% CPU trong khi giới hạn là 0,5 CPU (50%), tức gần chạm trần, nên request phải xếp hàng. Với 3 instance mỗi cái chỉ khoảng 19%.
+- LLM p95 giống nhau ở cả hai (khoảng 198 ms), nên phần cải thiện đến từ phía agent, không phải LLM.
+- p99 giữ nguyên 1700 ms: đó là tail latency do LLM (mock thêm 1,5 giây cho khoảng 3% request), thêm instance không giải quyết được.
+- RPS chỉ tăng nhẹ (55,6 → 59,1) vì Locust mô phỏng 100 user có thời gian nghỉ 0,5–2 giây, tải đầu vào gần như cố định.
+- Tỉ lệ lỗi quanh 1% ở cả hai là do `MOCK_ERROR_RATE=0.01`.
 
 ---
 
 ## 6. Kết luận
 
-- 3 điều bạn học được về benchmark & observability:
-  1. ...
-  2. ...
-  3. ...
-- Nếu đưa agent này lên production thật, bạn sẽ thêm metric / alert nào nữa?
-
-...
+- 3 điều học được về benchmark & observability:
+  1. Phải đọc percentile: avg và p50 có thể đẹp trong khi p95/p99 xấu (thí nghiệm A+B: p50 176 → 198 ms, p95 294 → 1898 ms).
+  2. Phải kiểm tra chính công cụ đo: ở c=100, `load_test.py` báo p95 3,9 giây trong khi server chỉ khoảng 235 ms; lệnh scale thiếu `--no-deps` âm thầm đo sai số instance.
+  3. Metrics cho biết có vấn đề, trace cho biết ở bước nào, log cho biết lỗi gì; `trace_id` nối ba thứ lại. Lỗi chất lượng thì cả ba không tự phát hiện, cần eval.
+- Nếu đưa agent này lên production thật, tôi sẽ thêm:
+  - Metric và alert ở tầng Nginx (5xx, 504, latency) hoặc synthetic check từ bên ngoài, vì lỗi ở load balancer không hiện trong metric của agent.
+  - Alert cho chất lượng: eval định kỳ, retrieval hit ratio tụt, tỉ lệ phản hồi xấu của người dùng.
+  - Alert cost theo ngân sách ngày và hiệu chỉnh ngưỡng $/giờ theo tải thực.
+  - Alert CPU/memory (saturation) để biết khi nào cần scale trước khi p95 xấu.
 
 ---
 
